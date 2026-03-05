@@ -1,0 +1,769 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>鐵損 (Core Loss) 係數擬合與計算工具</title>
+
+    <!-- Tailwind CSS (負責排版美化) -->
+    <script src="https://cdn.tailwindcss.com"></script>
+
+    <!-- FontAwesome (負責圖示) -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+
+    <!-- React & ReactDOM -->
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+
+    <!-- Recharts 與其依賴 (負責繪製圖表) -->
+    <script src="https://unpkg.com/prop-types/prop-types.min.js"></script>
+    <script src="https://unpkg.com/react-is/umd/react-is.production.min.js"></script>
+    <script src="https://unpkg.com/resize-observer-polyfill/dist/ResizeObserver.global.js"></script>
+    <script src="https://unpkg.com/recharts@2.12.7/umd/Recharts.js"></script>
+
+    <!-- Babel (負責在瀏覽器內即時編譯 JSX 語法) -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <style>
+        /* 捲軸美化 */
+        .custom-scrollbar::-webkit-scrollbar { width: 6px; height: 6px; }
+        .custom-scrollbar::-webkit-scrollbar-track { background: #f1f1f1; border-radius: 4px; }
+        .custom-scrollbar::-webkit-scrollbar-thumb { background: #c1c1c1; border-radius: 4px; }
+        .custom-scrollbar::-webkit-scrollbar-thumb:hover { background: #a8a8a8; }
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+    </style>
+</head>
+<body class="bg-gray-50 text-gray-800">
+    <!-- 應用程式渲染容器 -->
+    <div id="root"></div>
+
+    <!-- 應用程式邏輯 -->
+    <script type="text/babel">
+        // 從全域變數提取 React Hooks 與 Recharts 組件
+        const { useState, useEffect, useMemo } = React;
+        const { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } = window.Recharts;
+
+        // --- 數學輔助函數 ---
+        const linearRegression = (x, y) => {
+            const n = x.length;
+            if (n === 0) return { slope: 0, intercept: 0 };
+            if (n === 1) return { slope: 0, intercept: y[0] };
+
+            let sumX = 0, sumY = 0, sumXY = 0, sumXX = 0;
+            for (let i = 0; i < n; i++) {
+                sumX += x[i];
+                sumY += y[i];
+                sumXY += x[i] * y[i];
+                sumXX += x[i] * x[i];
+            }
+            
+            const denominator = n * sumXX - sumX * sumX;
+            if (denominator === 0) return { slope: 0, intercept: sumY / n };
+
+            const slope = (n * sumXY - sumX * sumY) / denominator;
+            const intercept = (sumY - slope * sumX) / n;
+            
+            return { slope, intercept };
+        };
+
+        const nelderMead = (objectiveFunc, x0, step = 0.1, maxIter = 2000, tol = 1e-8) => {
+            const n = x0.length;
+            const simplex = [[...x0]];
+            for (let i = 0; i < n; i++) {
+                let pt = [...x0];
+                pt[i] = pt[i] === 0 ? step : pt[i] * (1 + step);
+                simplex.push(pt);
+            }
+
+            const alpha = 1.0, gamma = 2.0, rho = 0.5, sigma = 0.5;
+
+            for (let iter = 0; iter < maxIter; iter++) {
+                simplex.sort((a, b) => objectiveFunc(a) - objectiveFunc(b));
+                if (Math.abs(objectiveFunc(simplex[n]) - objectiveFunc(simplex[0])) < tol) break;
+
+                let centroid = new Array(n).fill(0);
+                for (let i = 0; i < n; i++) {
+                for (let j = 0; j < n; j++) centroid[j] += simplex[i][j];
+                }
+                for (let j = 0; j < n; j++) centroid[j] /= n;
+
+                let ref = new Array(n);
+                for (let j = 0; j < n; j++) ref[j] = centroid[j] + alpha * (centroid[j] - simplex[n][j]);
+                let fRef = objectiveFunc(ref);
+
+                if (fRef >= objectiveFunc(simplex[0]) && fRef < objectiveFunc(simplex[n - 1])) {
+                simplex[n] = ref;
+                continue;
+                }
+
+                if (fRef < objectiveFunc(simplex[0])) {
+                let exp = new Array(n);
+                for (let j = 0; j < n; j++) exp[j] = centroid[j] + gamma * (ref[j] - centroid[j]);
+                simplex[n] = objectiveFunc(exp) < fRef ? exp : ref;
+                continue;
+                }
+
+                let contract = new Array(n);
+                if (fRef < objectiveFunc(simplex[n])) {
+                for (let j = 0; j < n; j++) contract[j] = centroid[j] + rho * (ref[j] - centroid[j]);
+                if (objectiveFunc(contract) < fRef) {
+                    simplex[n] = contract;
+                    continue;
+                }
+                } else {
+                for (let j = 0; j < n; j++) contract[j] = centroid[j] + rho * (simplex[n][j] - centroid[j]);
+                if (objectiveFunc(contract) < objectiveFunc(simplex[n])) {
+                    simplex[n] = contract;
+                    continue;
+                }
+                }
+
+                for (let i = 1; i <= n; i++) {
+                for (let j = 0; j < n; j++) simplex[i][j] = simplex[0][j] + sigma * (simplex[i][j] - simplex[0][j]);
+                }
+            }
+            return simplex[0];
+        };
+
+        const calculateMAPE = (a, b, c, data) => {
+            if (!data || data.length === 0) return 0;
+            let sumError = 0;
+            data.forEach(d => {
+                const Pcalc = a * d.f * Math.pow(d.B, b) + c * Math.pow(d.f, 2) * Math.pow(d.B, 2);
+                sumError += Math.abs((Pcalc - d.P) / d.P);
+            });
+            return (sumError / data.length) * 100;
+        };
+
+        const initialTableData = [
+            { B: '0.02', f: '100', P: '0.0012' },
+            { B: '0.02', f: '1000', P: '0.0150' },
+            { B: '0.02', f: '10000', P: '0.2200' },
+            { B: '0.02', f: '100000', P: '5.5000' },
+            { B: '0.02', f: '1000000', P: '450.0000' }, 
+            { B: '0.03', f: '100', P: '0.0025' },
+            { B: '0.03', f: '1000', P: '0.0310' },
+            { B: '0.03', f: '10000', P: '0.4500' },
+            { B: '0.03', f: '100000', P: '11.2000' },
+            { B: '0.03', f: '1000000', P: '950.0000' }, 
+            { B: '0.05', f: '100', P: '0.0065' },
+            { B: '0.05', f: '1000', P: '0.0800' },
+            { B: '0.05', f: '10000', P: '1.1500' },
+            { B: '0.05', f: '100000', P: '28.5000' },
+            { B: '0.05', f: '1000000', P: '2500.0000' }, 
+            ...Array.from({ length: 5 }, () => ({ B: '', f: '', P: '' }))
+        ];
+
+        // --- 主程式 React Component ---
+        function App() {
+            const [tableData, setTableData] = useState(initialTableData);
+            const [parsedData, setParsedData] = useState([]);
+            const [coeffs, setCoeffs] = useState({ a: null, b: null, c: null });
+            const [errorMsg, setErrorMsg] = useState('');
+            const [fitMode, setFitMode] = useState('nonlinear_rel');
+            const [mape, setMape] = useState(null);
+
+            const [calcB, setCalcB] = useState(0.04);
+            const [calcF, setCalcF] = useState(50000);
+
+            const handleCellChange = (index, field, value) => {
+                const newData = [...tableData];
+                newData[index][field] = value;
+                setTableData(newData);
+            };
+
+            const handlePaste = (e, rowIndex) => {
+                e.preventDefault();
+                const pasteData = e.clipboardData.getData('text');
+                if (!pasteData) return;
+
+                const rows = pasteData.split(/\r?\n/).filter(r => r.trim() !== '');
+                const newData = [...tableData];
+                let currentRow = rowIndex;
+
+                rows.forEach((rowString) => {
+                const cols = rowString.split(/[\t,]/).map(c => c.trim());
+                if (currentRow >= newData.length) {
+                    newData.push({ B: '', f: '', P: '' });
+                }
+                if (cols.length >= 1) newData[currentRow].B = cols[0];
+                if (cols.length >= 2) newData[currentRow].f = cols[1];
+                if (cols.length >= 3) newData[currentRow].P = cols[2];
+                currentRow++;
+                });
+
+                if (currentRow >= newData.length - 2) {
+                newData.push({ B: '', f: '', P: '' }, { B: '', f: '', P: '' });
+                }
+
+                setTableData(newData);
+            };
+
+            const clearData = () => {
+                setTableData(Array.from({ length: 15 }, () => ({ B: '', f: '', P: '' })));
+                setCoeffs({ a: null, b: null, c: null });
+                setMape(null);
+                setParsedData([]);
+            };
+
+            const addRow = () => {
+                setTableData([...tableData, { B: '', f: '', P: '' }]);
+            };
+
+            const calculateFitting = () => {
+                setErrorMsg('');
+                try {
+                const data = tableData.map(row => ({
+                    B: parseFloat(row.B),
+                    f: parseFloat(row.f),
+                    P: parseFloat(row.P)
+                })).filter(d => !isNaN(d.B) && !isNaN(d.f) && !isNaN(d.P));
+
+                if (data.length === 0) throw new Error("無效的數據格式或沒有輸入數據。請確保填入數值。");
+                setParsedData(data);
+
+                const groups = {};
+                data.forEach(d => {
+                    if (!groups[d.B]) groups[d.B] = [];
+                    groups[d.B].push(d);
+                });
+
+                const bValues = Object.keys(groups).map(Number).sort();
+                if (bValues.length < 2) throw new Error("需要至少兩個不同的 B 值來分離並計算係數 a 和 b。");
+
+                const cEstimates = [];
+                const logBArray = [];
+                const logInterceptArray = [];
+
+                bValues.forEach(B => {
+                    const groupData = groups[B];
+                    if (groupData.length >= 2) {
+                    const x = groupData.map(d => d.f);
+                    const y = groupData.map(d => d.P / d.f); 
+                    
+                    const { slope, intercept } = linearRegression(x, y);
+                    const c_val = slope / (B * B);
+                    if (c_val > 0) cEstimates.push(c_val);
+
+                    if (intercept > 0) {
+                        logBArray.push(Math.log(B));
+                        logInterceptArray.push(Math.log(intercept));
+                    }
+                    }
+                });
+
+                if (logBArray.length < 2) throw new Error("數據不足或異常，無法進行對數回歸求 a 和 b。請確認數據趨勢正確。");
+
+                const finalC = cEstimates.reduce((sum, val) => sum + val, 0) / cEstimates.length;
+                const { slope: finalB, intercept: logA } = linearRegression(logBArray, logInterceptArray);
+                const finalA = Math.exp(logA);
+
+                let bestA = finalA;
+                let bestB = finalB;
+                let bestC = finalC;
+
+                if (fitMode !== 'linear') {
+                    const objectiveFunc = (params) => {
+                    const [ka, kb, kc] = params;
+                    const a = finalA * ka;
+                    const b = finalB * kb;
+                    const c = finalC * kc;
+                    
+                    let errorSum = 0;
+                    for (let i = 0; i < data.length; i++) {
+                        const d = data[i];
+                        const Pcalc = a * d.f * Math.pow(d.B, b) + c * Math.pow(d.f, 2) * Math.pow(d.B, 2);
+                        
+                        if (fitMode === 'nonlinear_rel') {
+                        const relErr = (Pcalc - d.P) / d.P;
+                        errorSum += relErr * relErr;
+                        } else {
+                        const absErr = Pcalc - d.P;
+                        errorSum += absErr * absErr;
+                        }
+                    }
+                    return errorSum;
+                    };
+
+                    const bestParams = nelderMead(objectiveFunc, [1, 1, 1]);
+                    bestA = finalA * bestParams[0];
+                    bestB = finalB * bestParams[1];
+                    bestC = finalC * bestParams[2];
+                }
+
+                setCoeffs({ a: bestA, b: bestB, c: bestC });
+                setMape(calculateMAPE(bestA, bestB, bestC, data));
+
+                } catch (err) {
+                setErrorMsg(err.message);
+                setCoeffs({ a: null, b: null, c: null });
+                setMape(null);
+                }
+            };
+
+            useEffect(() => {
+                calculateFitting();
+            }, [fitMode]);
+
+            const prediction = useMemo(() => {
+                if (!coeffs.a) return null;
+                const Ph = coeffs.a * calcF * Math.pow(calcB, coeffs.b);
+                const Pe = coeffs.c * Math.pow(calcF, 2) * Math.pow(calcB, 2);
+                return {
+                Ph, Pe, Ptot: Ph + Pe
+                };
+            }, [coeffs, calcB, calcF]);
+
+            // 計算坐標軸刻度
+            const { fTicks_Linear_kHz, logFTicks_kHz, logPTicks } = useMemo(() => {
+                let maxF = 1000000;
+                let minP = 0.001;
+                let maxP = 10000;
+                
+                if (parsedData.length > 0) {
+                    const realFs = parsedData.map(d => d.f);
+                    maxF = Math.max(...realFs, maxF);
+                    
+                    const realPs = parsedData.map(d => d.P);
+                    minP = Math.min(...realPs);
+                    maxP = Math.max(...realPs, maxP);
+                }
+
+                // --- 1. 常規圖表 (線性) 刻度 ---
+                const maxKHz = Math.ceil(maxF / 1000);
+                const fTicks_Linear_kHz = [];
+                for (let i = 0; i <= maxKHz; i += 100) {
+                    fTicks_Linear_kHz.push(i);
+                }
+
+                // --- 2. 對數圖表 (Log X軸 - kHz) 刻度 ---
+                const maxPowerF_kHz = Math.ceil(Math.log10(maxF / 1000));
+                const logFTicks_kHz = [];
+                for (let p = 0; p <= Math.max(0, maxPowerF_kHz); p++) {
+                    logFTicks_kHz.push(p); 
+                }
+                
+                // --- 3. 對數圖表 (Log Y軸) 刻度 ---
+                const pPowerMax = Math.ceil(Math.log10(maxP));
+                const logPTicks = [];
+                for (let p = 0; p <= Math.max(0, pPowerMax); p++) {
+                    logPTicks.push(p); 
+                }
+                
+                return { fTicks_Linear_kHz, logFTicks_kHz, logPTicks };
+            }, [parsedData]);
+
+            const chartData = useMemo(() => {
+                if (parsedData.length === 0 || !coeffs.a) return [];
+                
+                const uniqueBs = [...new Set(parsedData.map(d => d.B))].sort();
+                const realFs = [...new Set(parsedData.map(d => d.f))].sort((a,b)=>a-b);
+                
+                const maxF = realFs.length > 0 ? realFs[realFs.length - 1] : 100000;
+
+                const plotMinF = 1; 
+                const maxPlotF = Math.max(maxF, 1000000);
+                const smoothFs = [];
+                
+                const logMin = Math.log10(plotMinF);
+                const logMax = Math.log10(maxPlotF);
+                for (let i = 0; i <= 200; i++) {
+                    smoothFs.push(Math.pow(10, logMin + i * (logMax - logMin) / 200));
+                }
+
+                for (let i = 0; i <= 200; i++) {
+                    smoothFs.push(plotMinF + i * (maxPlotF - plotMinF) / 200);
+                }
+
+                const allFs = [...new Set([...realFs, ...smoothFs])].sort((a,b)=>a-b);
+                
+                return allFs.map(f => {
+                    const f_kHz = f / 1000;
+                    const point = { 
+                        f_Hz: f, 
+                        f_kHz: f_kHz, 
+                        logF: Math.log10(f),
+                        logF_kHz: Math.log10(f_kHz)
+                    };
+
+                    uniqueBs.forEach(B => {
+                        const realData = parsedData.find(d => d.B === B && Math.abs(d.f - f) < 1e-3);
+                        let P_val;
+                        if (realData) {
+                            P_val = realData.P; 
+                        } else {
+                            P_val = (coeffs.a * f * Math.pow(B, coeffs.b)) + (coeffs.c * Math.pow(f, 2) * Math.pow(B, 2));
+                        }
+                        point[`B${B}`] = P_val;
+                        point[`B${B}_logP`] = Math.log10(P_val); 
+                    });
+                    return point;
+                });
+            }, [parsedData, coeffs]);
+
+            const uniqueBs = [...new Set(parsedData.map(d => d.B))].sort();
+            const colors = ['#2563eb', '#16a34a', '#dc2626', '#ca8a04', '#9333ea'];
+
+            const formatYAxis = (val) => {
+                if (val === 0) return "0";
+                return Number(val).toLocaleString('en-US', {
+                    minimumFractionDigits: 0,
+                    maximumFractionDigits: val < 0.1 ? 4 : 2
+                });
+            };
+
+            return (
+                <div className="min-h-screen bg-gray-50 p-4 md:p-8 font-sans text-gray-800">
+                <div className="max-w-6xl mx-auto space-y-6">
+                    
+                    {/* Header */}
+                    <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100 flex items-center gap-4">
+                    <div className="p-3 bg-blue-100 text-blue-600 rounded-lg flex items-center justify-center w-12 h-12">
+                        <i className="fa-solid fa-calculator text-2xl"></i>
+                    </div>
+                    <div>
+                        <h1 className="text-2xl font-bold text-gray-900">鐵損 (Core Loss) 係數擬合與計算工具</h1>
+                        <p className="text-sm text-gray-500 mt-1">
+                        基於公式: <code className="bg-gray-100 px-1 py-0.5 rounded text-red-600">P<sub>total</sub> = a·f·B<sup>b</sup> + c·f<sup>2</sup>·B<sup>2</sup></code> 分離磁滯損與渦流損係數
+                        </p>
+                    </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                    
+                    {/* 左欄：數據輸入與結果 */}
+                    <div className="lg:col-span-4 space-y-6">
+                        
+                        {/* 數據輸入 */}
+                        <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100">
+                        <h2 className="text-lg font-semibold mb-4 flex items-center gap-2">
+                            <i className="fa-solid fa-file-excel text-gray-500 text-lg"></i>
+                            1. 測試數據輸入
+                        </h2>
+                        <p className="text-xs text-gray-500 mb-2">
+                            請輸入 CSV 格式數據 (逗號分隔):<br/>
+                            <span className="font-mono text-blue-600">B值(T), 頻率(Hz), 鐵損(mW/cm&sup3;)</span>
+                        </p>
+
+                        <div className="mb-4">
+                            <label className="block text-sm font-semibold text-gray-700 mb-1 flex items-center gap-1">
+                            <i className="fa-solid fa-sliders text-gray-500 text-sm"></i>
+                            擬合演算法 (Fitting Method)
+                            </label>
+                            <select 
+                            className="w-full p-2 border border-gray-300 rounded-lg text-sm bg-gray-50 focus:ring-2 focus:ring-blue-500 outline-none"
+                            value={fitMode}
+                            onChange={(e) => setFitMode(e.target.value)}
+                            >
+                            <option value="nonlinear_rel">非線性全局擬合 (最小化相對誤差 - 推薦)</option>
+                            <option value="nonlinear_abs">非線性全局擬合 (最小化絕對誤差 - 傳統Origin模式)</option>
+                            <option value="linear">兩步線性回歸 (局部解析估算)</option>
+                            </select>
+                        </div>
+
+                        <div className="border border-gray-300 rounded-lg overflow-hidden flex flex-col shadow-inner">
+                            <div className="bg-gray-100 flex items-center justify-between p-2 border-b border-gray-300">
+                            <div className="text-xs text-gray-600 font-semibold flex items-center gap-1">
+                                <i className="fa-solid fa-clipboard text-blue-600"></i> 支援從 Excel 複製貼上
+                            </div>
+                            <div className="flex gap-2">
+                                <button onClick={clearData} className="text-xs text-red-600 hover:bg-red-50 px-2 py-1 rounded border border-transparent hover:border-red-200 flex items-center gap-1 transition-colors">
+                                <i className="fa-solid fa-trash"></i> 清空
+                                </button>
+                                <button onClick={addRow} className="text-xs text-blue-600 hover:bg-blue-50 px-2 py-1 rounded border border-transparent hover:border-blue-200 flex items-center gap-1 transition-colors">
+                                <i className="fa-solid fa-plus"></i> 新增行
+                                </button>
+                            </div>
+                            </div>
+                            <div className="max-h-64 overflow-y-auto bg-white custom-scrollbar">
+                            <table className="w-full text-sm text-left">
+                                <thead className="text-xs text-gray-700 bg-gray-50 sticky top-0 shadow-sm z-10">
+                                <tr>
+                                    <th className="px-2 py-2 border-b border-r w-10 text-center bg-gray-100">#</th>
+                                    <th className="px-3 py-2 border-b border-r w-1/3">B (T)</th>
+                                    <th className="px-3 py-2 border-b border-r w-1/3">f (Hz)</th>
+                                    <th className="px-3 py-2 border-b w-1/3">Loss (mW/cm&sup3;)</th>
+                                </tr>
+                                </thead>
+                                <tbody>
+                                {tableData.map((row, index) => (
+                                    <tr key={index} className="border-b last:border-0 hover:bg-blue-50/50 transition-colors focus-within:bg-blue-50">
+                                    <td className="px-2 py-1 border-r text-center text-gray-400 text-xs bg-gray-50 select-none">{index + 1}</td>
+                                    <td className="p-0 border-r">
+                                        <input
+                                        type="text"
+                                        className="w-full h-full px-3 py-2 outline-none bg-transparent"
+                                        value={row.B}
+                                        onChange={(e) => handleCellChange(index, 'B', e.target.value)}
+                                        onPaste={(e) => handlePaste(e, index)}
+                                        placeholder="-"
+                                        />
+                                    </td>
+                                    <td className="p-0 border-r">
+                                        <input
+                                        type="text"
+                                        className="w-full h-full px-3 py-2 outline-none bg-transparent"
+                                        value={row.f}
+                                        onChange={(e) => handleCellChange(index, 'f', e.target.value)}
+                                        onPaste={(e) => handlePaste(e, index)}
+                                        placeholder="-"
+                                        />
+                                    </td>
+                                    <td className="p-0">
+                                        <input
+                                        type="text"
+                                        className="w-full h-full px-3 py-2 outline-none bg-transparent"
+                                        value={row.P}
+                                        onChange={(e) => handleCellChange(index, 'P', e.target.value)}
+                                        onPaste={(e) => handlePaste(e, index)}
+                                        placeholder="-"
+                                        />
+                                    </td>
+                                    </tr>
+                                ))}
+                                </tbody>
+                            </table>
+                            </div>
+                        </div>
+
+                        <button
+                            onClick={calculateFitting}
+                            className="mt-4 w-full bg-blue-600 hover:bg-blue-700 text-white font-medium py-2.5 rounded-lg shadow-sm hover:shadow transition-all"
+                        >
+                            計算擬合係數
+                        </button>
+                        {errorMsg && (
+                            <div className="mt-3 text-sm text-red-600 bg-red-50 p-2 rounded border border-red-100">
+                            {errorMsg}
+                            </div>
+                        )}
+                        </div>
+
+                        {/* 擬合結果 */}
+                        <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100">
+                        <h2 className="text-lg font-semibold mb-4 flex items-center gap-2">
+                            <i className="fa-solid fa-circle-info text-gray-500 text-lg"></i>
+                            2. 擬合係數結果
+                        </h2>
+                        {coeffs.a !== null ? (
+                            <div className="space-y-4">
+                            <div className="grid grid-cols-3 gap-3">
+                                <div className="bg-gray-50 p-3 rounded-lg border border-gray-200 text-center">
+                                <div className="text-xs text-gray-500 font-semibold mb-1">a (磁滯係數)</div>
+                                <div className="text-sm font-mono text-gray-900 break-all">{coeffs.a.toExponential(4)}</div>
+                                </div>
+                                <div className="bg-gray-50 p-3 rounded-lg border border-gray-200 text-center">
+                                <div className="text-xs text-gray-500 font-semibold mb-1">b (史坦梅茲指數)</div>
+                                <div className="text-sm font-mono text-gray-900 break-all">{coeffs.b.toFixed(4)}</div>
+                                </div>
+                                <div className="bg-gray-50 p-3 rounded-lg border border-gray-200 text-center">
+                                <div className="text-xs text-gray-500 font-semibold mb-1">c (渦流係數)</div>
+                                <div className="text-sm font-mono text-gray-900 break-all">{coeffs.c.toExponential(4)}</div>
+                                </div>
+                            </div>
+
+                            <div className="flex items-center justify-between text-sm bg-blue-50 text-blue-800 p-3 rounded-lg border border-blue-100">
+                                <div>
+                                <strong>完整公式:</strong><br/>
+                                P = ({coeffs.a.toExponential(2)})·f·B<sup>{coeffs.b.toFixed(3)}</sup> + ({coeffs.c.toExponential(2)})·f<sup>2</sup>·B<sup>2</sup>
+                                </div>
+                                {mape !== null && (
+                                <div className="text-right pl-4 border-l border-blue-200">
+                                    <div className="text-xs font-semibold">平均誤差 (MAPE)</div>
+                                    <div className="text-lg font-bold">{mape.toFixed(2)}%</div>
+                                </div>
+                                )}
+                            </div>
+                            </div>
+                        ) : (
+                            <div className="text-sm text-gray-400 italic text-center py-4">請先輸入數據並點擊計算</div>
+                        )}
+                        </div>
+                    </div>
+
+                    {/* 右欄：圖表與預測 */}
+                    <div className="lg:col-span-8 space-y-6">
+                        
+                        {/* 預測計算機 */}
+                        <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100">
+                        <h2 className="text-lg font-semibold mb-4 flex items-center gap-2">
+                            <i className="fa-solid fa-calculator text-gray-500 text-lg"></i>
+                            3. 鐵損預測計算機
+                        </h2>
+                        
+                        <div className="flex flex-col md:flex-row gap-4 items-center">
+                            <div className="flex-1 w-full">
+                            <label className="block text-sm text-gray-600 mb-1">磁通密度 B (T)</label>
+                            <input 
+                                type="number" 
+                                step="0.01"
+                                className="w-full p-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none"
+                                value={calcB}
+                                onChange={(e) => setCalcB(Number(e.target.value))}
+                            />
+                            </div>
+                            <div className="text-gray-400 font-bold hidden md:block mt-6">×</div>
+                            <div className="flex-1 w-full">
+                            <label className="block text-sm text-gray-600 mb-1">頻率 F (Hz)</label>
+                            <input 
+                                type="number" 
+                                step="1000"
+                                className="w-full p-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none"
+                                value={calcF}
+                                onChange={(e) => setCalcF(Number(e.target.value))}
+                            />
+                            </div>
+                        </div>
+
+                        {prediction && (
+                            <div className="mt-6 grid grid-cols-1 md:grid-cols-3 gap-4">
+                            <div className="bg-indigo-50 border border-indigo-100 p-4 rounded-xl text-center">
+                                <div className="text-xs text-indigo-600 font-bold mb-1">磁滯損 P<sub>h</sub></div>
+                                <div className="text-2xl font-bold text-indigo-900">{prediction.Ph.toFixed(4)}</div>
+                                <div className="text-xs text-indigo-500 mt-1">mW/cm&sup3;</div>
+                            </div>
+                            <div className="bg-emerald-50 border border-emerald-100 p-4 rounded-xl text-center">
+                                <div className="text-xs text-emerald-600 font-bold mb-1">渦流損 P<sub>e</sub></div>
+                                <div className="text-2xl font-bold text-emerald-900">{prediction.Pe.toFixed(4)}</div>
+                                <div className="text-xs text-emerald-500 mt-1">mW/cm&sup3;</div>
+                            </div>
+                            <div className="bg-amber-50 border border-amber-100 p-4 rounded-xl text-center relative overflow-hidden">
+                                <div className="absolute top-0 right-[-10px] opacity-10" style={{fontSize: '80px'}}>
+                                    <i className="fa-solid fa-calculator"></i>
+                                </div>
+                                <div className="text-xs text-amber-700 font-bold mb-1 relative z-10">總鐵損 P<sub>total</sub></div>
+                                <div className="text-3xl font-bold text-amber-900 relative z-10">{prediction.Ptot.toFixed(4)}</div>
+                                <div className="text-xs text-amber-600 mt-1 relative z-10">mW/cm&sup3;</div>
+                            </div>
+                            </div>
+                        )}
+                        </div>
+
+                        {/* 圖表區塊 */}
+                        {chartData.length > 0 && (
+                        <div className="grid grid-cols-1 gap-6">
+                            
+                            {/* 常規圖表 (P vs f_kHz) */}
+                            <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100">
+                            <h2 className="text-lg font-semibold mb-4 flex items-center gap-2">
+                                <i className="fa-solid fa-chart-line text-gray-500 text-lg"></i>
+                                Core Loss 與頻率關係圖
+                            </h2>
+                            <p className="text-xs text-gray-500 mb-4">
+                                X 軸為均勻線性刻度 (每隔 100 kHz)；Y 軸為自動適應的線性刻度。
+                            </p>
+                            <div className="h-80 w-full">
+                                <ResponsiveContainer width="100%" height="100%">
+                                <LineChart data={chartData} margin={{ top: 5, right: 20, left: 20, bottom: 20 }}>
+                                    <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
+                                    <XAxis 
+                                    dataKey="f_kHz" 
+                                    domain={[0, 'dataMax']} 
+                                    type="number"
+                                    ticks={fTicks_Linear_kHz}
+                                    interval={0} 
+                                    tickFormatter={(val) => val.toString()}
+                                    label={{ value: '頻率 (kHz)', position: 'bottom', offset: 0 }}
+                                    />
+                                    <YAxis 
+                                    domain={['auto', 'auto']}
+                                    tickFormatter={formatYAxis}
+                                    label={{ value: 'Core Loss (mW/cm³)', angle: -90, position: 'insideLeft', offset: -10 }}
+                                    />
+                                    <Tooltip 
+                                    formatter={(value, name) => [formatYAxis(value), `${name}`]}
+                                    labelFormatter={(label) => `頻率: ${Number(label).toFixed(2)} kHz`}
+                                    />
+                                    <Legend verticalAlign="top" height={36}/>
+                                    
+                                    {uniqueBs.map((B, index) => (
+                                    <Line 
+                                        key={`P-${B}`}
+                                        type="monotone" 
+                                        dataKey={`B${B}`} 
+                                        stroke={colors[index % colors.length]} 
+                                        strokeWidth={2}
+                                        dot={false}
+                                        name={`${B}T`}
+                                    />
+                                    ))}
+                                </LineChart>
+                                </ResponsiveContainer>
+                            </div>
+                            </div>
+
+                            {/* 對數圖表 (LogP vs LogF) */}
+                            <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100">
+                            <h2 className="text-lg font-semibold mb-4 flex items-center gap-2">
+                                <i className="fa-solid fa-chart-line text-gray-500 text-lg"></i>
+                                Core Loss 與頻率之對數關係圖 (Log-Log Plot)
+                            </h2>
+                            <p className="text-xs text-gray-500 mb-4">
+                                雙對數座標，XY 軸刻度皆已鎖定在 10 的倍數，並統一從 1 開始顯示。
+                            </p>
+                            <div className="h-80 w-full">
+                                <ResponsiveContainer width="100%" height="100%">
+                                <LineChart data={chartData} margin={{ top: 5, right: 20, left: 20, bottom: 20 }}>
+                                    <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
+                                    <XAxis 
+                                    dataKey="logF_kHz" 
+                                    type="number"
+                                    domain={[0, 'dataMax']} 
+                                    allowDataOverflow={true}
+                                    ticks={logFTicks_kHz}
+                                    interval={0}
+                                    tickFormatter={(val) => {
+                                        const p = Math.pow(10, val);
+                                        return p < 1 ? parseFloat(p.toPrecision(1)).toString() : p.toString();
+                                    }} 
+                                    label={{ value: '頻率 (kHz)', position: 'bottom', offset: 0 }}
+                                    />
+                                    <YAxis 
+                                    type="number"
+                                    domain={[0, 'auto']} 
+                                    allowDataOverflow={true}
+                                    ticks={logPTicks}
+                                    interval={0}
+                                    tickFormatter={(val) => {
+                                        const p = Math.pow(10, val);
+                                        return p < 1 ? parseFloat(p.toPrecision(1)).toString() : p.toString(); 
+                                    }}
+                                    label={{ value: 'Core Loss (mW/cm³)', angle: -90, position: 'insideLeft', offset: -10 }}
+                                    />
+                                    <Tooltip 
+                                    formatter={(value, name) => [formatYAxis(Math.pow(10, Number(value))), `${name.split('_')[0]}`]}
+                                    labelFormatter={(label) => `頻率: ${parseFloat(Math.pow(10, Number(label)).toPrecision(4))} kHz`}
+                                    />
+                                    <Legend verticalAlign="top" height={36}/>
+                                    
+                                    {uniqueBs.map((B, index) => (
+                                    <Line 
+                                        key={`LogP-${B}`}
+                                        type="monotone" 
+                                        dataKey={`B${B}_logP`} 
+                                        stroke={colors[index % colors.length]} 
+                                        strokeWidth={2}
+                                        dot={false}
+                                        name={`${B}T`}
+                                    />
+                                    ))}
+                                </LineChart>
+                                </ResponsiveContainer>
+                            </div>
+                            </div>
+                        </div>
+                        )}
+
+                    </div>
+                    </div>
+                </div>
+                </div>
+            );
+        }
+
+        // 將組件渲染到畫面中
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
